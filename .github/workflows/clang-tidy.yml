@@ -21,6 +21,10 @@ jobs:
       contents: read
       security-events: write
 
+    env:
+      ARTIFACT_NAME: Linux-Qt6
+      BUILD_PLATFORM: official
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -28,21 +32,32 @@ jobs:
           fetch-depth: 0 # Required for diffing later on
           submodules: "true"
 
-      - name: Install Nix
-        uses: cachix/install-nix-action@v31
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-dependencies
+        with:
+          build-type: Debug
+          artifact-name: Linux
+          qt-version: 6.11.2
+
+      - name: Install clang-tidy
+        run: |
+          sudo apt-get -y install clang-tidy
 
       - name: Run source generators
         # TODO(@getchoo): Figure out how to make this work with PCH
         run: |
-          nix develop --command bash -c '
-            cmake -B build -D Launcher_USE_PCH=OFF && cmake --build build --target autogen autorcc
-          '
+          cmake --preset ci -D VCPKG_HOST_TRIPLET="$VCPKG_TRIPLET" -D VCPKG_TARGET_TRIPLET="$VCPKG_TRIPLET" -D Launcher_USE_PCH=OFF
+          cmake --build build --config Debug --target autogen autorcc
 
       # TODO: Use SARIF after https://github.com/psastras/sarif-rs/issues/638 is fixed
       - name: Run clang-tidy-diff
         env:
           BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
-          nix develop --command bash -c '
-            clang-tidy -verify-config && git diff -U0 --no-color "$BASE_REF" | clang-tidy-diff.py -p1 -quiet -only-check-in-db
-          '
+          CLANG_TIDY_DIFF="$(find /usr/lib/llvm-*/share/clang /usr/share/clang -name 'clang-tidy-diff.py' 2>/dev/null | head -n 1)"
+          if [ -z "$CLANG_TIDY_DIFF" ]; then
+            echo "::error::clang-tidy-diff.py not found"
+            exit 1
+          fi
+          clang-tidy -verify-config
+          git diff -U0 --no-color "$BASE_REF" | python3 "$CLANG_TIDY_DIFF" -path build -p1 -quiet -only-check-in-db
